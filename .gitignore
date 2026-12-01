@@ -1,0 +1,8 @@
+.env
+.known_hosts
+data/
+models/
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/

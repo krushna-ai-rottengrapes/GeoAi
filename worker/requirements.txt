@@ -1,0 +1,5 @@
+# GPU server packages. torch and sam3 are installed separately by deploy.py.
+huggingface_hub
+numpy<2
+pillow
+rasterio

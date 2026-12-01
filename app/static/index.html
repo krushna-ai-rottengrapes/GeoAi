@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VistaFlow</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header>
+    <h1>VistaFlow</h1>
+    <span class="muted">GeoTIFF segmentation</span>
+  </header>
+
+  <div class="layout">
+    <aside>
+      <form id="project-form">
+        <input id="project-name" placeholder="New project name" aria-label="New project name" required>
+        <button class="primary">Create</button>
+      </form>
+      <ul id="project-list"></ul>
+    </aside>
+
+    <main>
+      <p id="empty" class="empty">Create or select a project to begin.</p>
+
+      <div id="workspace" hidden>
+        <div class="row">
+          <h2 id="project-title"></h2>
+          <button id="delete-project" class="danger" type="button">Delete project</button>
+        </div>
+
+        <section>
+          <h3>1. Imagery</h3>
+          <label id="dropzone">
+            <input id="file-input" type="file" hidden>
+            <strong>Choose a GeoTIFF</strong> or drop it here
+          </label>
+          <div id="upload-status" hidden>
+            <progress id="upload-progress" max="100" value="0"></progress>
+            <span id="upload-text" class="muted"></span>
+          </div>
+          <p id="upload-error" class="error" role="alert" hidden></p>
+          <ul id="image-list"></ul>
+        </section>
+
+        <section>
+          <h3>2. Run segmentation</h3>
+          <form id="run-form">
+            <label>Image <select id="run-image" required></select></label>
+            <label>Class <select id="run-class" required></select></label>
+            <label>Confidence <output id="confidence-value"></output>
+              <input id="run-confidence" type="range" step="0.05">
+            </label>
+            <button id="run-button" class="primary">Run</button>
+          </form>
+        </section>
+
+        <section>
+          <h3>3. Runs</h3>
+          <p id="no-runs" class="muted">No runs yet.</p>
+          <div class="scroll">
+            <table id="run-table" hidden>
+              <thead><tr><th>Image</th><th>Class</th><th>Conf.</th><th>Status</th><th>Actions</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="viewer" hidden>
+          <div class="row">
+            <h3 id="viewer-title"></h3>
+            <div class="actions">
+              <button id="zoom-button" type="button">Actual size</button>
+              <a id="download-mask" class="button" download>Download GeoTIFF</a>
+              <a id="download-overlay" class="button" download>Download PNG</a>
+              <button id="delete-result" class="danger" type="button">Delete result</button>
+            </div>
+          </div>
+          <dl id="viewer-stats" class="stats"></dl>
+          <div id="canvas"><img id="overlay" alt="Segmentation overlay"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="metadata-dialog">
+    <div class="row">
+      <h3 id="metadata-title">Metadata</h3>
+      <button id="metadata-close" type="button">Close</button>
+    </div>
+    <div id="metadata-body"></div>
+  </dialog>
+
+  <div id="toast" role="alert" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

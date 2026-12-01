@@ -1,0 +1,10 @@
+# Host (this PC)
+fastapi
+uvicorn[standard]
+python-dotenv
+paramiko
+rasterio
+numpy
+pillow
+httpx
+pytest
