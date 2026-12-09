@@ -14,7 +14,7 @@ from worker.errors import step
 
 WORKER_SOURCE = config.BASE_DIR / "worker"
 WORKER_FILE_PATTERNS = ("*.py", "requirements.txt")  # Nothing else leaves this PC.
-REMOTE_ERRORS = (OSError, EOFError, paramiko.SSHException)
+REMOTE_ERRORS = (OSError, EOFError, paramiko.SSHException)  
 
 log = logging.getLogger(__name__)
 _sync_lock = threading.Lock()
@@ -47,8 +47,10 @@ def remote(*parts: str) -> str:
 
 
 def in_remote_dir(command: str) -> str:
-    """Wrap a command so cmd.exe runs it inside the worker folder."""
-    return f'cd /d "%USERPROFILE%\\{config.REMOTE_DIR}" && {command}'
+    """Wrap a command so the remote shell runs it inside the worker folder."""
+    if config.REMOTE_OS == "windows":
+        return f'cd /d "%USERPROFILE%\\{config.REMOTE_DIR}" && {command}'
+    return f'cd "$HOME/{config.REMOTE_DIR}" && {command}'
 
 
 def make_dirs(sftp, path: str) -> None:

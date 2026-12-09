@@ -19,20 +19,23 @@ UI_POLL_INTERVAL_MS = 1500
 # --- Storage ---
 DATA_DIR = BASE_DIR / "data"  # This PC keeps only the database and logs.
 APP_LOG_FILE = DATA_DIR / "app.log"
-MAX_UPLOAD_BYTES = 4 * 1024**3
+MAX_UPLOAD_BYTES = 20 * 1024**3
 UPLOAD_CHUNK_BYTES = 1024 * 1024
 DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 ALLOWED_EXTENSIONS = (".tif", ".tiff")
 MAX_NAME_LENGTH = 100
 
-# --- GPU server (Windows, reached over SSH) ---
-SSH_HOST = "192.168.1.117"
+# --- GPU server (reached over SSH) ---
+REMOTE_OS = "windows"  # "linux" or "windows"
+SSH_HOST = "192.168.1.142"
 SSH_PORT = 22
 SSH_USER = "admin"
 KNOWN_HOSTS_FILE = BASE_DIR / ".known_hosts"
 SSH_CONNECT_TIMEOUT_S = 15
 REMOTE_DIR = "vistaflow_worker"  # Relative to the SSH user's home folder.
-REMOTE_PYTHON = r".venv\Scripts\python.exe"  # Relative to REMOTE_DIR.
+REMOTE_PYTHON = (  # Relative to REMOTE_DIR.
+    r".venv\Scripts\python.exe" if REMOTE_OS == "windows" else ".venv/bin/python"
+)
 
 # --- GPU server storage ---
 # Images and results live here. The parent folder must exist. It holds another project,

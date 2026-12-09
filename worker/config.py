@@ -48,8 +48,8 @@ class ClassConfig:
 
 # Prompts, thresholds and resolutions are untuned starting values.
 CLASS_CONFIG: dict[str, ClassConfig] = {
-    "building": ClassConfig("Building", ("building",), 0.5, 0.2, (255, 87, 34)),
-    "forest": ClassConfig("Forest / Trees", ("forest", "tree"), 0.5, 0.3, (46, 160, 67)),
-    "roads": ClassConfig("Roads", ("road",), 0.5, 0.3, (255, 214, 0)),
-    "water": ClassConfig("Water Bodies", ("water", "river", "lake"), 0.5, 0.5, (30, 136, 229)),
+    "building": ClassConfig("Building", ("building roof", "house roof", "warehouse roof", "rooftop"), 0.5, 0.2, (255, 87, 34)),
+    "forest": ClassConfig("Forest / Trees", ("tree canopy", "dense forest", "trees"), 0.5, 0.3, (46, 160, 67)),
+    "roads": ClassConfig("Roads", ("paved road", "asphalt road", "dirt road", "street"), 0.5, 0.3, (255, 214, 0)),
+    "water": ClassConfig("Water Bodies", ("river", "lake", "pond", "canal", "reservoir"), 0.5, 0.5, (30, 136, 229)),
 }

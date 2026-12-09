@@ -16,7 +16,12 @@ def run(client, command: str) -> None:
     print(f"> {command}", flush=True)
     channel = client.get_transport().open_session()
     channel.set_combine_stderr(True)
-    channel.exec_command(gpu.in_remote_dir(command))
+    remote_cmd = (
+        command
+        if config.REMOTE_OS == "windows"
+        else f'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/snap/bin:$PATH" && {command}'
+    )
+    channel.exec_command(gpu.in_remote_dir(remote_cmd))
     for line in channel.makefile("rb"):
         text = line.decode(errors="replace").rstrip()
         print(text.encode("ascii", "replace").decode())
@@ -32,12 +37,18 @@ def upload_code(client) -> None:
 
 def setup(client) -> None:
     upload_code(client)
-    run(client, f"if not exist {PYTHON} uv venv --python {config.REMOTE_PYTHON_VERSION} .venv")
+    if config.REMOTE_OS == "windows":
+        run(client, f"if not exist {PYTHON} uv venv --python {config.REMOTE_PYTHON_VERSION} .venv")
+    else:
+        run(client, f"test -f {PYTHON} || uv venv --python {config.REMOTE_PYTHON_VERSION} .venv")
     pip = f"uv pip install --python {PYTHON}"
     run(client, f"{pip} {config.TORCH_PACKAGES} --index-url {config.TORCH_INDEX_URL}")
     sam3 = config.SAM3_DIR
-    marker = sam3.replace("/", "\\") + "\\.git"
-    run(client, f"if not exist {marker} git clone {config.SAM3_GIT_URL} {sam3}")
+    if config.REMOTE_OS == "windows":
+        marker = sam3.replace("/", "\\") + "\\.git"
+        run(client, f"if not exist {marker} git clone {config.SAM3_GIT_URL} {sam3}")
+    else:
+        run(client, f"test -d {sam3}/.git || git clone {config.SAM3_GIT_URL} {sam3}")
     if config.SAM3_COMMIT:
         run(client, f"git -C {sam3} checkout {config.SAM3_COMMIT}")
     run(client, f"git -C {sam3} rev-parse HEAD")
