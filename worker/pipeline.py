@@ -4,7 +4,6 @@ The model is passed in as `predict`, so this module does not depend on SAM 3.
 """
 
 import json
-import math
 import time
 from pathlib import Path
 from typing import Callable
@@ -14,9 +13,8 @@ import rasterio
 import rasterio.shutil
 from PIL import Image
 from rasterio.enums import Resampling
-from rasterio.windows import Window
 
-from worker import config, raster
+from worker import config, postprocess, raster, tiling
 from worker.errors import step
 
 Predict = Callable[[np.ndarray], np.ndarray]  # (S, S, 3) uint8 -> (S, S) bool
@@ -36,6 +34,7 @@ def run(
     out_dir.mkdir(parents=True, exist_ok=True)
     temp_path, mask_path = out_dir / "mask_temp.tif", out_dir / "mask.tif"
     overlay_path = out_dir / "overlay.png"
+    vectors_path = out_dir / "vectors.geojson"
 
     with step("Opening the GeoTIFF"):
         source = rasterio.open(input_path)
@@ -65,6 +64,10 @@ def run(
             temp_path.unlink(missing_ok=True)
         with step("Creating the overlay image"):
             _write_overlay(src, mask_path, overlay_path, cls.color)
+        vector_summary = {}
+        if class_key in config.VECTOR_CLASSES:
+            with step("Creating vectors"):
+                vector_summary = _write_vectors(mask_path, class_key, vectors_path)
 
     result = {
         "class": class_key,
@@ -75,6 +78,7 @@ def run(
         "tiles": tiles,
         "positive_pixels": positive,
         "positive_area_m2": positive * info["gsd_x"] * info["gsd_y"],
+        **vector_summary,
         "seconds": round(time.monotonic() - started, 2),
     }
     (out_dir / "result.json").write_text(json.dumps(result, indent=2))
@@ -82,52 +86,13 @@ def run(
 
 
 def _infer(src, dst, target_gsd: float, predict: Predict, progress: Progress):
-    size, margin = config.TILE_SIZE, config.TILE_OVERLAP // 2
-    # scale = source pixels per model pixel; the floor limits upscaling
-    sx, sy = (max(target_gsd / g, 1 / config.MAX_UPSCALE) for g in raster.source_gsd(src))
-    win_w, win_h = round(size * sx), round(size * sy)
-    mx, my = round(margin * sx), round(margin * sy)
-    core_w, core_h = win_w - 2 * mx, win_h - 2 * my
+    def write(window, mask):
+        if mask is None:
+            mask = np.zeros((window.height, window.width), dtype=bool)
+        dst.write(mask.astype(np.uint8), 1, window=window)
 
-    total = math.ceil(src.width / core_w) * math.ceil(src.height / core_h)
-    if total > config.MAX_TILES:
-        raise raster.RasterError(f"Image needs {total} tiles; the limit is {config.MAX_TILES}")
-    with step("Computing the contrast stretch"):
-        limits = raster.stretch_limits(src)
-    resampling = Resampling.average if max(sx, sy) > 1 else Resampling.bilinear
-
-    done = 0
-    for top in range(0, src.height, core_h):
-        for left in range(0, src.width, core_w):
-            w, h = min(core_w, src.width - left), min(core_h, src.height - top)
-            window = Window(left - mx, top - my, win_w, win_h)
-            tile = f"tile {done + 1} of {total} (column {left}, row {top})"
-            with step(f"Reading {tile}"):
-                valid = src.read_masks(
-                    1, window=window, out_shape=(size, size), boundless=True,
-                    resampling=Resampling.nearest,
-                )
-                rgb = None
-                if valid.any():  # skip tiles that are entirely nodata
-                    rgb = src.read(
-                        [1, 2, 3], window=window, out_shape=(3, size, size),
-                        resampling=resampling, boundless=True, fill_value=0,
-                    )
-            if rgb is None:
-                mask = np.zeros((size, size), dtype=bool)
-            else:
-                with step(f"Running SAM 3 on {tile}"):
-                    mask = predict(raster.to_uint8(rgb, limits))
-
-            # Keep only the tile centre, mapped back to source pixels.
-            cols = ((np.arange(mx, mx + w) + 0.5) * size / win_w).astype(int)
-            rows = ((np.arange(my, my + h) + 0.5) * size / win_h).astype(int)
-            dst.write(
-                mask[np.ix_(rows, cols)].astype(np.uint8), 1, window=Window(left, top, w, h)
-            )
-            done += 1
-            progress(done, total)
-    return total, (sx, sy)
+    return tiling.run(src, config.TILE_SIZE, target_gsd, predict, write, progress,
+                      overlap=config.TILE_OVERLAP, model_name="SAM 3")
 
 
 def _apply_nodata(src, dst) -> int:
@@ -151,3 +116,12 @@ def _write_overlay(src, mask_path: Path, overlay_path: Path, color) -> None:
     hit = mask == 1
     image[hit] = image[hit] * (1 - config.OVERLAY_ALPHA) + np.array(color) * config.OVERLAY_ALPHA
     Image.fromarray(image.astype(np.uint8)).save(overlay_path)
+
+
+def _write_vectors(mask_path: Path, class_key: str, vectors_path: Path) -> dict:
+    with rasterio.open(mask_path) as src:
+        mask = src.read(1) == 1
+        geo = {"transform": src.transform, "crs": src.crs, "gsd": raster.source_gsd(src)}
+    features = postprocess.vectorize(class_key, postprocess.clean(class_key, mask, geo["gsd"]), geo)
+    postprocess.write_geojson(features, vectors_path)
+    return postprocess.summarize(class_key, features)

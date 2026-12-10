@@ -22,8 +22,15 @@ CREATE TABLE IF NOT EXISTS runs (
     tiles_done INTEGER NOT NULL DEFAULT 0, tiles_total INTEGER NOT NULL DEFAULT 0,
     result TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS comparisons (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+    image_id TEXT NOT NULL REFERENCES images(id), classes TEXT NOT NULL, models TEXT NOT NULL,
+    reference TEXT NOT NULL, status TEXT NOT NULL, error TEXT, stage TEXT,
+    steps_done INTEGER NOT NULL DEFAULT 0, steps_total INTEGER NOT NULL DEFAULT 0,
+    result TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 """
-JSON_COLUMNS = ("info", "result")
+JSON_COLUMNS = ("info", "result", "classes", "models")
 ACTIVE_STATUSES = ("queued", "running")
 
 
@@ -119,46 +126,89 @@ class Storage:
         return self._query("SELECT * FROM runs WHERE project_id = ? ORDER BY created_at", project_id)
 
     def update_run(self, run_id: str, **values) -> None:
-        if values.get("result") is not None:
-            values["result"] = json.dumps(values["result"])
+        self._update("runs", run_id, values)
+
+    def _update(self, table: str, row_id: str, values: dict) -> None:
+        for column in JSON_COLUMNS:
+            if values.get(column) is not None:
+                values[column] = json.dumps(values[column])
         values["updated_at"] = now()
         assignments = ", ".join(f"{column} = ?" for column in values)
         with self._db() as db:
-            db.execute(f"UPDATE runs SET {assignments} WHERE id = ?", [*values.values(), run_id])
+            db.execute(f"UPDATE {table} SET {assignments} WHERE id = ?", [*values.values(), row_id])
 
-    def recover_runs(self) -> list[str]:
-        """Fail runs cut off by a restart; return queued run IDs to resume."""
+    def _recover(self, table: str) -> list[str]:
         with self._db() as db:
             db.execute(
-                "UPDATE runs SET status = 'failed', error = ?, updated_at = ? "
+                f"UPDATE {table} SET status = 'failed', error = ?, updated_at = ? "
                 "WHERE status = 'running'",
                 ("Interrupted by a server restart", now()),
             )
-        rows = self._query("SELECT id FROM runs WHERE status = 'queued' ORDER BY created_at")
+        rows = self._query(f"SELECT id FROM {table} WHERE status = 'queued' ORDER BY created_at")
         return [row["id"] for row in rows]
+
+    def recover_runs(self) -> list[str]:
+        """Fail runs cut off by a restart; return queued run IDs to resume."""
+        return self._recover("runs")
+
+    # --- Model comparisons ---
+    def create_comparison(self, project_id: str, image_id: str, classes: list[str],
+                          models: list[str], reference: str) -> dict:
+        comparison_id, stamp = new_id(), now()
+        self._insert("comparisons", {
+            "id": comparison_id, "project_id": project_id, "image_id": image_id,
+            "classes": json.dumps(classes), "models": json.dumps(models), "reference": reference,
+            "status": "queued", "created_at": stamp, "updated_at": stamp,
+        })
+        return self.comparison(comparison_id)
+
+    def comparison(self, comparison_id: str) -> dict | None:
+        return self._one("SELECT * FROM comparisons WHERE id = ?", comparison_id)
+
+    def comparisons(self, project_id: str) -> list[dict]:
+        return self._query(
+            "SELECT * FROM comparisons WHERE project_id = ? ORDER BY created_at", project_id)
+
+    def update_comparison(self, comparison_id: str, **values) -> None:
+        self._update("comparisons", comparison_id, values)
+
+    def recover_comparisons(self) -> list[str]:
+        return self._recover("comparisons")
 
     # --- Deletion ---
     @contextmanager
-    def _deletion(self, column: str, value: str):
-        """Delete matching runs in one locked transaction, unless any is still active."""
+    def _deletion(self, column: str, value: str, tables=("runs", "comparisons")):
+        """Delete matching jobs in one locked transaction, unless any is still active.
+
+        Yields the database and the deleted IDs per table.
+        """
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
-            query = f"SELECT id, status FROM runs WHERE {column} = ?"
-            rows = db.execute(query, (value,)).fetchall()
-            if any(row["status"] in ACTIVE_STATUSES for row in rows):
-                raise BusyError("A run is still queued or running. Wait for it to finish.")
-            db.execute(f"DELETE FROM runs WHERE {column} = ?", (value,))
-            yield db, [row["id"] for row in rows]
+            deleted = {}
+            for table in tables:
+                rows = db.execute(f"SELECT id, status FROM {table} WHERE {column} = ?",
+                                  (value,)).fetchall()
+                if any(row["status"] in ACTIVE_STATUSES for row in rows):
+                    raise BusyError("A run or comparison is still queued or running. "
+                                    "Wait for it to finish.")
+                deleted[table] = [row["id"] for row in rows]
+            for table in tables:
+                db.execute(f"DELETE FROM {table} WHERE {column} = ?", (value,))
+            yield db, deleted
 
     def delete_run(self, run_id: str) -> None:
-        with self._deletion("id", run_id):
+        with self._deletion("id", run_id, tables=("runs",)):
             pass
 
-    def delete_image(self, image_id: str) -> list[str]:
-        """Delete an image record with its runs. Returns the deleted run IDs."""
-        with self._deletion("image_id", image_id) as (db, run_ids):
+    def delete_comparison(self, comparison_id: str) -> None:
+        with self._deletion("id", comparison_id, tables=("comparisons",)):
+            pass
+
+    def delete_image(self, image_id: str) -> dict[str, list[str]]:
+        """Delete an image record with its runs and comparisons. Returns their IDs."""
+        with self._deletion("image_id", image_id) as (db, deleted):
             db.execute("DELETE FROM images WHERE id = ?", (image_id,))
-        return run_ids
+        return deleted
 
     def delete_project(self, project_id: str) -> None:
         with self._deletion("project_id", project_id) as (db, _):

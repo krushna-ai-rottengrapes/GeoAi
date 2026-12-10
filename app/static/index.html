@@ -42,11 +42,69 @@
             <span id="upload-text" class="muted"></span>
           </div>
           <p id="upload-error" class="error" role="alert" hidden></p>
+          <form id="import-form" class="inline-form">
+            <label>Or add a GeoTIFF already on the GPU server
+              <input id="import-path" list="server-images" placeholder="E:/Projects/.../image.tif" required>
+              <datalist id="server-images"></datalist>
+            </label>
+            <button id="import-button" class="primary">Add</button>
+            <button id="server-list-button" type="button">List server images</button>
+          </form>
           <ul id="image-list"></ul>
         </section>
 
         <section>
-          <h3>2. Run segmentation</h3>
+          <h3>2. Compare models (buildings and roads)</h3>
+          <form id="compare-form">
+            <div class="inline-form">
+              <label>Image <select id="compare-image" required></select></label>
+              <label>Reference for scoring
+                <select id="compare-reference">
+                  <option value="osm">OpenStreetMap (downloaded for the image area)</option>
+                  <option value="none">None: compare pictures only</option>
+                </select>
+              </label>
+            </div>
+            <fieldset>
+              <legend>Detect</legend>
+              <label class="check"><input type="checkbox" name="class" value="building" checked> Building footprints</label>
+              <label class="check"><input type="checkbox" name="class" value="roads" checked> Roads</label>
+              <label class="check" title="Colours every road line brown (unpaved) or blue (paved) in one GeoJSON, using SUSformer. Needs Roads."><input type="checkbox" name="class" value="surface" checked> Paved / unpaved roads <span class="muted">(SUSformer model: colours the road lines of every road model chosen below)</span></label>
+            </fieldset>
+            <fieldset>
+              <legend>Models <button id="models-all" type="button" class="link">all</button>
+                <button id="models-none" type="button" class="link">none</button></legend>
+              <p class="preset-row">
+                <button id="sam-road-preset" type="button">Use SAM-Road + SUSformer</button>
+                <span class="muted">Runs SAM-Road extraction, then labels each line paved or unpaved.</span>
+              </p>
+              <div id="model-list" class="model-grid"></div>
+            </fieldset>
+            <button id="compare-button" class="primary">Compare</button>
+            <span class="muted">Runs every chosen model on the GPU, one after another.</span>
+          </form>
+          <p id="no-comparisons" class="muted">No comparisons yet.</p>
+          <div class="scroll">
+            <table id="comparison-table" hidden>
+              <thead><tr><th>Image</th><th>Classes</th><th>Models</th><th>Status</th><th>Actions</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="comparison-viewer" hidden>
+          <div class="row">
+            <h3 id="comparison-title"></h3>
+            <div class="actions">
+              <a id="comparison-report" class="button" download>Report (Markdown)</a>
+              <button id="comparison-close" type="button">Close</button>
+            </div>
+          </div>
+          <div id="comparison-body"></div>
+        </section>
+
+        <section>
+          <h3>3. Single model run (SAM 3, any class)</h3>
           <form id="run-form">
             <label>Image <select id="run-image" required></select></label>
             <label>Class <select id="run-class" required></select></label>
@@ -58,7 +116,7 @@
         </section>
 
         <section>
-          <h3>3. Runs</h3>
+          <h3>4. Runs</h3>
           <p id="no-runs" class="muted">No runs yet.</p>
           <div class="scroll">
             <table id="run-table" hidden>

@@ -3,6 +3,7 @@
 import json
 import logging
 import posixpath
+import re
 import stat
 import threading
 from typing import Callable
@@ -17,6 +18,38 @@ WORKER_FILE_PATTERNS = ("*.py", "requirements.txt")  # Nothing else leaves this 
 REMOTE_ERRORS = (OSError, EOFError, paramiko.SSHException)
 
 log = logging.getLogger(__name__)
+remote_log = logging.getLogger("gpu")  # lines printed by the worker on the GPU server
+
+_TILE_LINE = re.compile(r"tile \d+/\d+\s*$")
+
+
+def echo_remote_line(line: str) -> None:
+    """Show one line from the GPU server in the app's console (the log files keep every line).
+
+    Progress messages become "[3/16] running sam3: tile 120 of 900, about 4 min left"; a
+    model's raw "tile 120/900" line is skipped because that progress message repeats it.
+    """
+    line = line.rsplit("\r", 1)[-1].strip()  # progress bars redraw with carriage returns
+    if not line or _TILE_LINE.search(line):
+        return
+    if line.startswith("PROGRESS "):
+        try:
+            p = json.loads(line[len("PROGRESS "):])
+            line = f"[{p['done']}/{p['total']}] {p['stage']}"
+        except (json.JSONDecodeError, KeyError, TypeError):
+            pass
+    elif line.startswith(("MODEL_DONE ", "MODEL_FAILED ")):
+        kind, _, body = line.partition(" ")
+        try:
+            details = json.loads(body)
+        except json.JSONDecodeError:
+            details = {}
+        line = f"{kind} {details.get('model', '?')}"
+        if isinstance(details.get("seconds"), (int, float)):
+            line += f" ({details['seconds']:.0f} s)"
+    if len(line) > config.CONSOLE_LINE_MAX:
+        line = line[:config.CONSOLE_LINE_MAX] + " ..."
+    remote_log.info("%s", line)
 _sync_lock = threading.Lock()
 _code_synced = False
 
@@ -177,6 +210,7 @@ class RemoteWorker:
 
     def _drain_logs(self) -> None:
         # stderr must be read, or a full buffer would stall the worker.
+        pending = b""
         try:
             config.WORKER_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
             with open(config.WORKER_LOG_FILE, "ab") as log_file:
@@ -185,6 +219,9 @@ class RemoteWorker:
                     if chunk:
                         log_file.write(chunk)
                         log_file.flush()
+                        *lines, pending = (pending + chunk).split(b"\n")
+                        for line in lines:
+                            echo_remote_line(line.decode(errors="replace"))
                     elif self.channel.exit_status_ready() or self.channel.closed:
                         return
         except (OSError, TimeoutError) as exc:
@@ -241,3 +278,94 @@ class RemoteWorker:
 
     def close(self) -> None:
         self.client.close()  # Closing stdin ends the worker process.
+
+
+# --- Model comparison (a separate process per comparison, not the resident worker) ---
+def comparison_dir(project_id: str, comparison_id: str) -> str:
+    return data_path("projects", project_id, "comparisons", comparison_id)
+
+
+def run_comparison(
+    project_id: str, image_id: str, comparison_id: str, classes: list[str],
+    models: list[str], reference: str, progress: Callable[[int, int, str], None],
+    on_model: Callable[[str, dict], None] | None = None,
+) -> dict:
+    """Run worker.compare on the server and return its summary.json.
+
+    `on_model("MODEL_DONE" | "MODEL_FAILED", details)` is called as each model finishes, so
+    its results can be shown while the others still run. They stay on the server if the
+    comparison later fails.
+    """
+    image = data_path("projects", project_id, "inputs", f"{image_id}.tif")
+    out_dir = comparison_dir(project_id, comparison_id)
+    with step(f"Connecting to the GPU server {config.SSH_HOST}"):
+        client = connect()
+    completed, any_done = False, False
+    try:
+        sftp = client.open_sftp()
+        with step("Uploading the worker code to the GPU server"):
+            sync_code(sftp)
+        with step("Finding the image on the GPU server"):
+            try:
+                sftp.stat(image)
+            except FileNotFoundError as exc:
+                raise WorkerError(f"{image} does not exist. Upload the image again.") from exc
+
+        detect = [c for c in classes if c != "surface"]  # "surface" is a switch, not a class
+        args = ["--images", image, "--out", out_dir, "--models", ",".join(models),
+                "--classes", ",".join(detect)]
+        if "surface" in classes:
+            args.append("--surface")
+        if reference == "osm":
+            args.append("--fetch-osm")
+        quoted = " ".join(f'"{arg}"' for arg in args)
+        command = in_remote_dir(f"{config.REMOTE_PYTHON} -u -m worker.compare {quoted}")
+        channel = client.get_transport().open_session()
+        channel.set_combine_stderr(True)
+        channel.settimeout(config.WORKER_SILENCE_TIMEOUT_S)
+        channel.exec_command(command)
+        tail: list[str] = []
+        config.COMPARE_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with step("Comparing models on the GPU server"), \
+                open(config.COMPARE_LOG_FILE, "a", encoding="utf-8") as log_file:
+            log_file.write(f"\n=== comparison {comparison_id}\n")
+            try:
+                for raw in channel.makefile("rb"):
+                    line = raw.decode(errors="replace").rstrip()
+                    log_file.write(line + "\n")
+                    log_file.flush()
+                    echo_remote_line(line)
+                    if line.startswith("PROGRESS "):
+                        p = json.loads(line[len("PROGRESS "):])
+                        progress(p["done"], p["total"], p["stage"])
+                    elif line.startswith(("MODEL_DONE ", "MODEL_FAILED ")):
+                        kind, _, body = line.partition(" ")
+                        try:
+                            details = json.loads(body)
+                        except json.JSONDecodeError:
+                            continue
+                        any_done = any_done or kind == "MODEL_DONE"
+                        if on_model:
+                            on_model(kind, details)
+                    elif line.strip():
+                        tail = (tail + [line])[-8:]
+            except TimeoutError as exc:
+                raise WorkerError(f"The comparison sent nothing for "
+                                  f"{config.WORKER_SILENCE_TIMEOUT_S} seconds") from exc
+            status = channel.recv_exit_status()
+        if status:
+            detail = " | ".join(tail[-4:])
+            raise WorkerError(f"The comparison stopped (exit code {status}): {detail}. "
+                              f"See {config.COMPARE_LOG_FILE}")
+        with step("Reading the comparison summary"):
+            with sftp.open(posixpath.join(out_dir, "summary.json")) as f:
+                summary = json.load(f)
+        completed = True
+        return summary
+    finally:
+        if not completed and not any_done:  # finished models' results are kept for viewing
+            try:
+                remove_folder(client.open_sftp(), out_dir)
+            except REMOTE_ERRORS:
+                log.warning("Could not remove the partial comparison %s", out_dir)
+        client.close()

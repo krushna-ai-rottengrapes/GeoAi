@@ -8,3 +8,7 @@ numpy
 pillow
 httpx
 pytest
+# Worker code imported by the tests
+scipy
+scikit-image
+shapely

@@ -6,3 +6,7 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+*.pdf
+*.docx
+krushan mapflow_ai_clone_master_specification_methodology_model_selection_spec.md
+model_selection_and_mapflow_analysis.md

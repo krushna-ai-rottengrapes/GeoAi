@@ -57,6 +57,8 @@ def test_mask_lines_up_with_source(tmp_path, width, height, res, crs):
     assert result["positive_pixels"] == int((mask == 1).sum())
     assert (tmp_path / "out" / "overlay.png").exists()
     assert not (tmp_path / "out" / "mask_temp.tif").exists()
+    vectors = json.loads((tmp_path / "out" / "vectors.geojson").read_text())["features"]
+    assert len(vectors) == result["buildings"] == 1
 
 
 def test_uint16_and_nodata(tmp_path):

@@ -3,3 +3,12 @@ huggingface_hub
 numpy<2
 pillow
 rasterio
+# Vectors and evaluation
+scipy
+scikit-image
+shapely
+# Compared models (worker/models.py). SAM-Road uses its own venv in SAM_ROAD_DIR.
+segmentation-models-pytorch
+transformers>=4.56  # DINOv3
+ultralytics
+onnxruntime-gpu==1.22.0
