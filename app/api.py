@@ -10,14 +10,16 @@ from urllib.parse import quote
 import paramiko
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
 
-from app import config
+from app import change_results, config, geonemo, models, orchestrator
+from app.mcp_bridge import BridgeError, bridge
 from app.remote_store import InvalidImage
 from app.storage import BusyError, new_id
+from app.workspace import Workspace, WorkspaceError
 from worker import config as model_config
 from worker.errors import describe, step
 
@@ -25,19 +27,34 @@ log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api")
 
-OUTPUTS = {"mask": ("mask.tif", "image/tiff"), "overlay": ("overlay.png", "image/png")}
-
-
 class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=config.MAX_NAME_LENGTH)
 
 
 class RunIn(BaseModel):
     image_id: str
-    target_class: str
+    engine: str | None = None
+    model_pack: str | None = None
+    params: dict | None = None
+    target_class: str | None = None
     confidence: float | None = Field(
         default=None, ge=model_config.MIN_CONFIDENCE, le=model_config.MAX_CONFIDENCE
     )
+
+
+class ChatMessageIn(BaseModel):
+    role: str
+    content: str
+
+
+class ChatIn(BaseModel):
+    messages: list[ChatMessageIn]
+    conversation_id: str  # 32 hex characters; names the conversation's analysis workspace
+
+
+class ProxyIn(BaseModel):
+    path: str
+    body: dict | list | None = None
 
 
 def _require(value, what: str):
@@ -48,13 +65,152 @@ def _require(value, what: str):
 
 def _present(run: dict) -> dict:
     if run["status"] == "completed":
-        run["files"] = {kind: f"/api/runs/{run['id']}/files/{kind}" for kind in OUTPUTS}
+        kinds = models.outputs(run.get("engine"))
+        run["files"] = {kind: f"/api/runs/{run['id']}/files/{kind}" for kind in kinds}
     return run
 
 
 @router.get("/health")
 def health():
     return {"status": "ok"}
+
+
+# --- GeoNeMo integration ---
+@router.get("/geonemo/status")
+def geonemo_status():
+    return geonemo.status_snapshot()
+
+
+@router.get("/geonemo/health")
+def geonemo_health():
+    try:
+        return geonemo.health()
+    except geonemo.GeoNemoError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@router.get("/geonemo/discovery")
+def geonemo_discovery():
+    try:
+        return geonemo.discovery()
+    except geonemo.GeoNemoError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@router.get("/geonemo/tools")
+def geonemo_tools():
+    """The MCP tools in the chat's scope and the GeoNeMo skills."""
+    try:
+        return {**bridge.describe(), "status": bridge.status()}
+    except BridgeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get("/geonemo/proxy")
+def geonemo_proxy_get(path: str, request: Request):
+    params = {key: value for key, value in request.query_params.items() if key != "path"}
+    try:
+        return geonemo.proxy_get(path, params)
+    except geonemo.GeoNemoError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@router.post("/geonemo/proxy")
+def geonemo_proxy_post(body: ProxyIn):
+    try:
+        return geonemo.proxy_post(body.path, body.body)
+    except geonemo.GeoNemoError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@router.put("/geonemo/proxy")
+def geonemo_proxy_put(body: ProxyIn):
+    try:
+        return geonemo.proxy_put(body.path, body.body)
+    except geonemo.GeoNemoError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@router.delete("/geonemo/proxy")
+def geonemo_proxy_delete(path: str, request: Request):
+    params = {key: value for key, value in request.query_params.items() if key != "path"}
+    try:
+        return geonemo.proxy_delete(path, params)
+    except geonemo.GeoNemoError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@router.get("/geonemo/file")
+def geonemo_file(path: str, request: Request):
+    params = {key: value for key, value in request.query_params.items() if key != "path"}
+    try:
+        response, client = geonemo.open_stream(path, params)
+    except geonemo.GeoNemoError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+    def chunks():
+        try:
+            for chunk in response.iter_bytes():
+                yield chunk
+        finally:
+            response.close()
+            client.close()
+
+    headers = {}
+    for name in ("content-type", "content-length", "content-disposition", "cache-control"):
+        value = response.headers.get(name)
+        if value:
+            headers[name] = value
+    return StreamingResponse(
+        chunks(), media_type=response.headers.get("content-type"),
+        headers=headers, background=BackgroundTask(client.close),
+    )
+
+
+# --- OpenRouter chat ---
+@router.get("/chat/status")
+def chat_status():
+    return orchestrator.status()
+
+
+@router.post("/chat")
+def chat(body: ChatIn):
+    messages = [message.model_dump() for message in body.messages]
+    try:
+        return orchestrator.chat(messages, body.conversation_id)
+    except WorkspaceError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except orchestrator.OrchestratorError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    except geonemo.GeoNemoError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@router.get("/workspaces/{conversation_id}/files/{path:path}")
+def workspace_file(conversation_id: str, path: str):
+    """An analysis output (image, JSON, GeoTIFF). Only files under outputs/ are served."""
+    try:
+        file = Workspace(conversation_id).resolve(path)
+    except WorkspaceError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if not path.startswith("outputs/") or not file.is_file():
+        raise HTTPException(404, "File not found")
+    return FileResponse(file)
+
+
+@router.get("/change-results/{record_id}/{asset_id}")
+def change_result_file(record_id: str, asset_id: str):
+    """A file of a change result stored in GeoNeMo, with its own media type so browsers show it."""
+    try:
+        content, media_type = change_results.asset(record_id, asset_id)
+    except change_results.StoreError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return Response(content, media_type=media_type, headers={"X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/models")
+def list_models():
+    return {"default": models.default_engine(), "engines": models.public_models()}
 
 
 @router.get("/classes")
@@ -82,9 +238,16 @@ def ui_config():
 @router.post("/projects", status_code=201)
 def create_project(body: ProjectIn, request: Request):
     name = body.name.strip()
+    log.info("Creating project %r", name)
     if not name:
         raise HTTPException(422, "Project name is empty")
-    return request.app.state.storage.create_project(name)
+    try:
+        project = request.app.state.storage.create_project(name)
+    except Exception:
+        log.exception("Could not create project %r", name)
+        raise
+    log.info("Created project %s (%r)", project.get("id"), name)
+    return project
 
 
 @router.get("/projects")
@@ -181,6 +344,7 @@ async def upload_image(project_id: str, filename: str, request: Request):
     length = request.headers.get("content-length", "")
     expected = int(length) if length.isdigit() else 0
     name = _check_file(storage, project_id, filename, expected)
+    log.info("Uploading %s (%s bytes) to project %s", name, expected, project_id)
 
     image_id = new_id()
     session = await run_in_threadpool(request.app.state.store.open)
@@ -215,7 +379,7 @@ async def upload_image(project_id: str, filename: str, request: Request):
             except Exception:
                 log.exception("Could not remove the failed upload %s", image_id)
         session.close()
-    log.info("Stored %s as %s", name, image_id)
+    log.info("Stored %s as image %s (%s bytes)", name, image_id, image.get("size"))
     return image
 
 
@@ -245,12 +409,39 @@ def create_run(project_id: str, body: RunIn, request: Request):
     image = storage.image(body.image_id)
     if image is None or image["project_id"] != project_id:
         raise HTTPException(404, "Image not found")
-    cls = model_config.CLASS_CONFIG.get(body.target_class)
-    if cls is None:
-        raise HTTPException(422, f"Unknown class. Use one of: {list(model_config.CLASS_CONFIG)}")
-    confidence = cls.confidence if body.confidence is None else body.confidence
-    run = storage.create_run(project_id, body.image_id, body.target_class, confidence)
-    request.app.state.runner.submit(run["id"])
+    engine_hint = body.engine
+    if engine_hint is None and body.target_class and not body.params:
+        engine_hint = "sam3"  # Backwards compatible with the old class-only request.
+    log.info("Run requested: project=%s image=%s engine=%s model_pack=%s params=%s",
+             project_id, body.image_id, engine_hint, body.model_pack, body.params)
+    try:
+        chosen = models.validate(engine_hint, body.model_pack, body.params)
+    except ValueError as exc:
+        log.warning("Run validation failed: %s", exc)
+        raise HTTPException(422, str(exc)) from exc
+
+    engine = chosen["engine"]
+    if engine == "sam3":
+        cls = model_config.CLASS_CONFIG.get(body.target_class or "")
+        if cls is None:
+            raise HTTPException(
+                422, f"Unknown class. Use one of: {list(model_config.CLASS_CONFIG)}"
+            )
+        target_class = body.target_class
+        confidence = cls.confidence if body.confidence is None else body.confidence
+    else:
+        target_class = ""
+        confidence = 0.5
+    run = storage.create_run(
+        project_id, body.image_id, target_class, confidence,
+        engine=engine, model_pack=chosen["model_pack"], params=chosen["params"],
+    )
+    log.info("Created run %s (engine=%s params=%s)", run["id"], engine, chosen["params"])
+    try:
+        request.app.state.runner.submit(run["id"])
+    except Exception:
+        log.exception("Could not queue run %s", run["id"])
+        raise
     return run
 
 
@@ -263,13 +454,16 @@ def get_run(run_id: str, request: Request):
 def get_file(run_id: str, kind: str, request: Request):
     storage = request.app.state.storage
     run = _require(storage.run(run_id), "Run")
-    if kind not in OUTPUTS:
+    outputs = models.outputs(run.get("engine"))
+    if kind not in outputs:
         raise HTTPException(404, "File not found")
     if run["status"] != "completed":
         raise HTTPException(409, f"Run is {run['status']}")
-    name, media_type = OUTPUTS[kind]
+    name, media_type = outputs[kind]
     stem = PurePosixPath(storage.image(run["image_id"])["filename"]).stem
-    download = f"{stem}_{run['target_class']}_{kind}{PurePosixPath(name).suffix}"
+    label = run.get("target_class") or run.get("engine") or "result"
+    download = f"{stem}_{label}_{kind}{PurePosixPath(name).suffix}"
+    log.info("Download requested: run=%s kind=%s file=%s", run_id, kind, name)
 
     session = request.app.state.store.open()
     try:
@@ -324,6 +518,7 @@ def _delete(request: Request, delete_records, delete_files):
 @router.delete("/runs/{run_id}")
 def delete_run(run_id: str, request: Request):
     storage = request.app.state.storage
+    log.info("Deleting run %s", run_id)
     run = _require(storage.run(run_id), "Run")
     return _delete(
         request,

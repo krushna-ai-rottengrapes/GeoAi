@@ -1,0 +1,21 @@
+{
+  "services_endpoint": "http://127.0.0.1:8101",
+  "project_id": "vistaflow",
+  "allowed_collections": ["*"],
+  "allowed_tools": [
+    "catalog_list_collections",
+    "catalog_search",
+    "catalog_get_record",
+    "catalog_scan",
+    "collection_layers_list",
+    "collection_layer_read",
+    "ontology_get",
+    "ontology_search",
+    "gkb_get_artifact",
+    "gkb_publish",
+    "retrieval_contracts",
+    "retrieval_list_corpora"
+  ],
+  "allowed_gkb_projects": ["*"],
+  "capabilities": ["gkb.write"]
+}

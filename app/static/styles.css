@@ -59,6 +59,10 @@ tr.selected { background: var(--bg); }
 .stats { display: flex; flex-wrap: wrap; gap: 24px; margin: 8px 0 12px; }
 .stats dt { color: var(--muted); font-size: 12px; }
 .stats dd { margin: 0; font-weight: 600; }
+.legend { list-style: none; display: flex; flex-wrap: wrap; gap: 10px 20px; padding: 0; margin: 0 0 12px; }
+.legend li { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.legend .muted { font-size: 12px; }
+#run-clusters { width: 90px; }
 #canvas { max-height: 75vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; text-align: center; }
 #canvas img { max-width: 100%; max-height: 74vh; vertical-align: middle; }
 #canvas.actual img { max-width: none; max-height: none; }

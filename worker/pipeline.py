@@ -4,6 +4,7 @@ The model is passed in as `predict`, so this module does not depend on SAM 3.
 """
 
 import json
+import logging
 import math
 import time
 from pathlib import Path
@@ -21,6 +22,7 @@ from worker.errors import step
 
 Predict = Callable[[np.ndarray], np.ndarray]  # (S, S, 3) uint8 -> (S, S) bool
 Progress = Callable[[int, int], None]
+log = logging.getLogger(__name__)
 
 
 def run(
@@ -36,12 +38,17 @@ def run(
     out_dir.mkdir(parents=True, exist_ok=True)
     temp_path, mask_path = out_dir / "mask_temp.tif", out_dir / "mask.tif"
     overlay_path = out_dir / "overlay.png"
+    log.info("SAM3 pipeline start: input=%s class=%s confidence=%s out=%s",
+             input_path, class_key, confidence, out_dir)
 
     with step("Opening the GeoTIFF"):
         source = rasterio.open(input_path)
     with source as src:
         with step("Checking the GeoTIFF"):
             info = raster.validate(src)
+        log.info("Raster: %sx%s px, %s bands, %s, CRS=%s, GSD=%.3fx%.3f m",
+                 info["width"], info["height"], info["bands"], info["dtype"],
+                 info["crs"], info["gsd_x"], info["gsd_y"])
         profile = {
             "driver": "GTiff", "width": src.width, "height": src.height, "count": 1,
             "dtype": "uint8", "crs": src.crs, "transform": src.transform,
@@ -52,9 +59,11 @@ def run(
             with step("Writing the temporary mask"):
                 with rasterio.open(temp_path, "w", **profile) as dst:
                     tiles, scale = _infer(src, dst, cls.target_gsd, predict, progress)
+            log.info("Inference done: %s tiles, model scale=%.3fx%.3f", tiles, *scale)
             with step("Marking nodata in the mask"):
                 with rasterio.open(temp_path, "r+") as dst:
                     positive = _apply_nodata(src, dst)
+            log.info("Positive pixels: %s", positive)
             with step("Compressing the mask"):
                 rasterio.shutil.copy(
                     temp_path, mask_path, driver="GTiff", compress="deflate", tiled=True,
@@ -65,6 +74,7 @@ def run(
             temp_path.unlink(missing_ok=True)
         with step("Creating the overlay image"):
             _write_overlay(src, mask_path, overlay_path, cls.color)
+            log.info("Overlay written: %s", overlay_path)
 
     result = {
         "class": class_key,
@@ -78,6 +88,8 @@ def run(
         "seconds": round(time.monotonic() - started, 2),
     }
     (out_dir / "result.json").write_text(json.dumps(result, indent=2))
+    log.info("SAM3 pipeline finished in %.1fs: %s", time.monotonic() - started,
+             {key: result[key] for key in ("tiles", "positive_pixels", "seconds")})
     return result
 
 
@@ -92,6 +104,8 @@ def _infer(src, dst, target_gsd: float, predict: Predict, progress: Progress):
     total = math.ceil(src.width / core_w) * math.ceil(src.height / core_h)
     if total > config.MAX_TILES:
         raise raster.RasterError(f"Image needs {total} tiles; the limit is {config.MAX_TILES}")
+    log.info("Tiling: %s tiles, core=%sx%s, window=%sx%s, scale=(%.3f, %.3f)",
+             total, core_w, core_h, win_w, win_h, sx, sy)
     with step("Computing the contrast stretch"):
         limits = raster.stretch_limits(src)
     resampling = Resampling.average if max(sx, sy) > 1 else Resampling.bilinear
@@ -114,10 +128,12 @@ def _infer(src, dst, target_gsd: float, predict: Predict, progress: Progress):
                         resampling=resampling, boundless=True, fill_value=0,
                     )
             if rgb is None:
+                log.debug("Skipping nodata %s", tile)
                 mask = np.zeros((size, size), dtype=bool)
             else:
                 with step(f"Running SAM 3 on {tile}"):
                     mask = predict(raster.to_uint8(rgb, limits))
+                log.debug("%s: %s positive model pixels", tile, int(mask.sum()))
 
             # Keep only the tile centre, mapped back to source pixels.
             cols = ((np.arange(mx, mx + w) + 0.5) * size / win_w).astype(int)

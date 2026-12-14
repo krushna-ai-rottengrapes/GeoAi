@@ -20,12 +20,14 @@ class RemoteStore:
 
 class RemoteSession:
     def __init__(self):
+        log.debug("Opening remote session")
         with step(f"Connecting to the GPU server {config.SSH_HOST}"):
             self.client = gpu.connect()
         try:
             with step("Opening file transfer to the GPU server"):
                 self.sftp = self.client.open_sftp()
         except Exception:
+            log.exception("Could not open file transfer")
             self.close()
             raise
 
@@ -63,16 +65,20 @@ class RemoteSession:
     def create_upload(self, project_id: str, image_id: str):
         """A writable file under a temporary name."""
         gpu.make_data_dirs(self.sftp, "projects", project_id, "inputs")
-        handle = self.sftp.open(self._image(project_id, image_id) + ".part", "wb")
+        path = self._image(project_id, image_id)
+        log.debug("Creating remote upload file %s", path)
+        handle = self.sftp.open(path + ".part", "wb")
         handle.set_pipelined(True)  # Do not wait for a reply after every block.
         return handle
 
     def finish_upload(self, project_id: str, image_id: str, size: int) -> None:
         path = self._image(project_id, image_id)
         stored = self.sftp.stat(path + ".part").st_size
+        log.debug("Remote upload %s stored %s of %s bytes", path, stored, size)
         if stored != size:
             raise OSError(f"The server stored {stored} of {size} bytes. Is its disk full?")
         self.sftp.posix_rename(path + ".part", path)
+        log.info("Remote upload complete: %s (%s bytes)", path, size)
 
     # --- Reading ---
     def inspect(self, project_id: str, image_id: str) -> dict:
@@ -94,7 +100,9 @@ class RemoteSession:
             return None
 
     def open_output(self, project_id: str, run_id: str, name: str, size: int):
-        handle = self.sftp.open(self._output(project_id, run_id, name), "rb")
+        path = self._output(project_id, run_id, name)
+        log.debug("Opening remote output %s (%s bytes)", path, size)
+        handle = self.sftp.open(path, "rb")
         handle.prefetch(size, max_concurrent_requests=64)
         return handle
 

@@ -18,12 +18,18 @@ CREATE TABLE IF NOT EXISTS images (
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
     image_id TEXT NOT NULL REFERENCES images(id), target_class TEXT NOT NULL,
-    confidence REAL NOT NULL, status TEXT NOT NULL, error TEXT,
+    confidence REAL NOT NULL, engine TEXT NOT NULL DEFAULT 'sam3', model_pack TEXT,
+    params TEXT, status TEXT NOT NULL, error TEXT,
     tiles_done INTEGER NOT NULL DEFAULT 0, tiles_total INTEGER NOT NULL DEFAULT 0,
     result TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 """
-JSON_COLUMNS = ("info", "result")
+JSON_COLUMNS = ("info", "result", "params")
+RUN_MIGRATIONS = {
+    "engine": "TEXT NOT NULL DEFAULT 'sam3'",
+    "model_pack": "TEXT",
+    "params": "TEXT",
+}
 ACTIVE_STATUSES = ("queued", "running")
 
 
@@ -45,6 +51,14 @@ class Storage:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         with self._db() as db:
             db.executescript(SCHEMA)
+            self._migrate(db)
+
+    @staticmethod
+    def _migrate(db) -> None:
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(runs)")}
+        for name, declaration in RUN_MIGRATIONS.items():
+            if name not in columns:
+                db.execute(f"ALTER TABLE runs ADD COLUMN {name} {declaration}")
 
     @contextmanager
     def _db(self):
@@ -103,12 +117,15 @@ class Storage:
         return self._query("SELECT * FROM images WHERE project_id = ? ORDER BY created_at", project_id)
 
     # --- Runs ---
-    def create_run(self, project_id: str, image_id: str, target_class: str, confidence: float):
+    def create_run(self, project_id: str, image_id: str, target_class: str, confidence: float,
+                   engine: str = "sam3", model_pack: str | None = None,
+                   params: dict | None = None):
         run_id, stamp = new_id(), now()
         self._insert("runs", {
             "id": run_id, "project_id": project_id, "image_id": image_id,
-            "target_class": target_class, "confidence": confidence, "status": "queued",
-            "created_at": stamp, "updated_at": stamp,
+            "target_class": target_class, "confidence": confidence, "engine": engine,
+            "model_pack": model_pack, "params": json.dumps(params) if params else None,
+            "status": "queued", "created_at": stamp, "updated_at": stamp,
         })
         return self.run(run_id)
 
@@ -121,6 +138,8 @@ class Storage:
     def update_run(self, run_id: str, **values) -> None:
         if values.get("result") is not None:
             values["result"] = json.dumps(values["result"])
+        if values.get("params") is not None:
+            values["params"] = json.dumps(values["params"])
         values["updated_at"] = now()
         assignments = ", ".join(f"{column} = ?" for column in values)
         with self._db() as db:

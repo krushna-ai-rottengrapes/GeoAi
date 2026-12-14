@@ -8,15 +8,18 @@ Prints one JSON line. Does not load the model.
 """
 
 import json
+import logging
+import os
 import shutil
 import sys
-import traceback
 from pathlib import Path
 
 import rasterio
 
 from worker import metadata, raster
 from worker.errors import describe
+
+log = logging.getLogger(__name__)
 
 
 def free_space(path: Path) -> int:
@@ -33,16 +36,26 @@ COMMANDS = {"free-space": free_space, "inspect": inspect, "metadata": metadata.r
 
 def execute(command: str, path: Path) -> dict:
     """`invalid` means the file itself is the problem, not the server."""
+    log.info("Running tool command %s on %s", command, path)
     try:
-        return {"ok": True, "data": COMMANDS[command](path)}
+        data = COMMANDS[command](path)
+        log.debug("Tool command %s result: %s", command, data)
+        return {"ok": True, "data": data}
     except raster.RasterError as exc:
+        log.warning("Tool command %s rejected the file: %s", command, exc)
         return {"ok": False, "invalid": True, "error": str(exc)}
     except Exception as exc:
-        traceback.print_exc()
+        log.exception("Tool command %s failed", command)
         reason = describe(exc).replace(str(path), "the file").replace(path.as_posix(), "the file")
         invalid = isinstance(exc, rasterio.errors.RasterioError)
         return {"ok": False, "invalid": invalid, "error": reason}
 
 
 if __name__ == "__main__":
+    logging.basicConfig(
+        level=getattr(logging, os.getenv("WORKER_LOG_LEVEL", "INFO").upper(), logging.INFO),
+        stream=sys.stderr,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        force=True,
+    )
     print(json.dumps(execute(sys.argv[1], Path(sys.argv[2]))))

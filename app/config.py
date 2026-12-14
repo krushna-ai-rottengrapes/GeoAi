@@ -11,6 +11,7 @@ load_dotenv(BASE_DIR / ".env")
 # --- API ---
 APP_HOST = "127.0.0.1"
 APP_PORT = 8000
+LOG_LEVEL = os.getenv("LOG_LEVEL", "DEBUG").upper()
 
 # --- UI ---
 STATIC_DIR = BASE_DIR / "app" / "static"
@@ -61,6 +62,91 @@ SAM3_COMMIT = "31cb7e624e4fe95301b1be1d4e809111593d2e45"
 SAM3_EXTRA_PACKAGES = "einops pycocotools psutil"  # Needed by sam3 but not declared.
 
 
+# --- Engines ---
+SAM3_ENABLED = False
+DEFAULT_ENGINE = "geonemo_lulc"
+
+# --- GeoNeMo (LULC embeddings + KMeans) ---
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+GEONEMO_ENABLED = _env_bool("GEONEMO_ENABLED", True)
+GEONEMO_BASE_URL = os.getenv("GEONEMO_BASE_URL", "http://127.0.0.1:8101").rstrip("/")
+GEONEMO_PROJECT_ID = os.getenv("GEONEMO_PROJECT_ID", "vistaflow")
+GEONEMO_COLLECTION = os.getenv("GEONEMO_COLLECTION", "vistaflow")
+GEONEMO_PROFILE_ID = os.getenv("GEONEMO_PROFILE_ID", "")  # Empty: first enabled profile.
+GEONEMO_SPACE_ID = os.getenv("GEONEMO_SPACE_ID", "")  # Empty: first enabled space.
+GEONEMO_EMBEDDING_MODEL = os.getenv("GEONEMO_EMBEDDING_MODEL", "nemotron")
+GEONEMO_BACKEND = os.getenv("GEONEMO_BACKEND", "geonemo")  # "geonemo" or "local".
+GEONEMO_POLL_S = int(os.getenv("GEONEMO_POLL_S", "5"))
+GEONEMO_TIMEOUT_S = int(os.getenv("GEONEMO_TIMEOUT_S", "3600"))
+GEONEMO_HTTP_TIMEOUT_S = float(os.getenv("GEONEMO_HTTP_TIMEOUT_S", "30"))
+# The uploaded file lives on the GPU host under REMOTE_DATA_DIR; GeoNeMo must see it
+# under one of its media_roots. Map the host path prefix to the container path.
+GEONEMO_SOURCE_PATH_PREFIX = REMOTE_DATA_DIR
+GEONEMO_SOURCE_PATH_MOUNT = "/data/vistaflow"
+
+# --- GeoNeMo MCP (chat tools and skills) ---
+# The chat talks to GeoNeMo through its stdio MCP bridge, `geonemo-mcp`. The scope file
+# decides which tools the model may call. GeoNeMo runs in WSL on this PC, so the bridge is
+# started through wsl.exe; set GEONEMO_MCP_VIA_WSL=0 where GeoNeMo is installed natively.
+GEONEMO_MCP_SCOPE_FILE = Path(os.getenv(
+    "GEONEMO_MCP_SCOPE_FILE", str(BASE_DIR / "deploy" / "host-native" / "geonemo-scope.json")
+))
+GEONEMO_MCP_BIN = os.getenv(
+    "GEONEMO_MCP_BIN", "~/.local/share/uv/geonemo-venv/bin/geonemo-mcp"
+)
+GEONEMO_MCP_VIA_WSL = _env_bool("GEONEMO_MCP_VIA_WSL", os.name == "nt")
+GEONEMO_MCP_START_TIMEOUT_S = float(os.getenv("GEONEMO_MCP_START_TIMEOUT_S", "90"))
+GEONEMO_MCP_CALL_TIMEOUT_S = float(os.getenv("GEONEMO_MCP_CALL_TIMEOUT_S", "120"))
+GEONEMO_MCP_LOG_FILE = DATA_DIR / "mcp.log"
+
+# --- OpenRouter chat (optional) ---
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "")
+OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
+OPENROUTER_APP_NAME = os.getenv("OPENROUTER_APP_NAME", "VistaFlow")
+OPENROUTER_APP_URL = os.getenv("OPENROUTER_APP_URL", "http://127.0.0.1:3000")
+OPENROUTER_MAX_STEPS = int(os.getenv("OPENROUTER_MAX_STEPS", "50"))
+OPENROUTER_TIMEOUT_S = float(os.getenv("OPENROUTER_TIMEOUT_S", "90"))
+OPENROUTER_TEMPERATURE = float(os.getenv("OPENROUTER_TEMPERATURE", "0.1"))
+CHAT_MAX_MESSAGES = int(os.getenv("CHAT_MAX_MESSAGES", "40"))
+CHAT_MAX_MESSAGE_CHARS = int(os.getenv("CHAT_MAX_MESSAGE_CHARS", "12000"))
+
+# --- Analysis workspaces (one folder per chat conversation) ---
+WORKSPACES_DIR = DATA_DIR / "workspaces"
+# The change-analysis script refuses sources above 256 MiB; staging uses the same bound.
+STAGE_MAX_BYTES = 256 * 1024**2
+# GeoNeMo's georeferenced-window limits (knowledge/api/media.py): per side, source area, output area.
+STAGE_WINDOW_MAX_PX = 4096
+STAGE_WINDOW_MAX_SOURCE_PIXELS = 16_000_000
+STAGE_WINDOW_MAX_OUTPUT_PIXELS = 4_000_000
+# Input bounds of GeoNeMo's analyze_change.py (MAX_SOURCE_PIXELS, MAX_SOURCE_SAMPLES).
+CHANGE_MAX_SOURCE_PIXELS = 50_000_000
+CHANGE_MAX_SOURCE_SAMPLES = 50_000_000  # width x height x bands
+
+# --- GeoNeMo skill scripts (run with uv against each script's pinned lock file) ---
+GEONEMO_SKILLS_DIR = BASE_DIR / "geonemo" / "skills" / "skills"
+UV_BIN = os.getenv("UV_BIN", "uv")
+SKILL_SCRIPT_TIMEOUT_S = float(os.getenv("SKILL_SCRIPT_TIMEOUT_S", "300"))
+
+# --- Sandbox for model-written Python (Docker) ---
+SANDBOX_IMAGE = os.getenv("SANDBOX_IMAGE", "vistaflow-sandbox:1")
+SANDBOX_TIMEOUT_S = float(os.getenv("SANDBOX_TIMEOUT_S", "120"))
+SANDBOX_CPUS = os.getenv("SANDBOX_CPUS", "2")
+SANDBOX_MEMORY = os.getenv("SANDBOX_MEMORY", "2g")
+SANDBOX_MAX_OUTPUT_FILES = 20
+SANDBOX_MAX_OUTPUT_BYTES = 64 * 1024**2
+
+# --- Vision (image reading); same OpenAI-compatible provider as the chat ---
+VISION_MODEL = os.getenv("VISION_MODEL", "qwen/qwen3.8-27b")
+VISION_MAX_SIDE_PX = 1568  # Longest side sent to the model; detail beyond this needs a window.
+
+
 # --- Secrets ---
 def ssh_password() -> str:
     value = os.getenv("SSH_PASSWORD", "")
@@ -71,3 +157,7 @@ def ssh_password() -> str:
 
 def hf_token() -> str:
     return os.getenv("HF_TOKEN", "")
+
+
+def geonemo_token() -> str:
+    return os.getenv("GEONEMO_TOKEN", "")

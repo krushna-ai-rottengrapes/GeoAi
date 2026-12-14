@@ -7,4 +7,6 @@ rasterio
 numpy
 pillow
 httpx
+mcp==2.2.0  # Same version as GeoNeMo's geonemo-mcp bridge.
+./geonemo/contracts/client  # GeoNeMo's typed client: renders and validates GKB findings.
 pytest

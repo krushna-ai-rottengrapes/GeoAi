@@ -53,3 +53,43 @@ CLASS_CONFIG: dict[str, ClassConfig] = {
     "roads": ClassConfig("Roads", ("paved road", "asphalt road", "dirt road", "street"), 0.5, 0.3, (255, 214, 0)),
     "water": ClassConfig("Water Bodies", ("river", "lake", "pond", "canal", "reservoir"), 0.5, 0.5, (30, 136, 229)),
 }
+
+
+# --- LULC (GeoNeMo embeddings + KMeans) ---
+@dataclass(frozen=True)
+class LulcClass:
+    label: str
+    color: tuple[int, int, int]
+
+
+# Order defines the class IDs written to the mask (1..N).
+LULC_CLASSES: dict[str, LulcClass] = {
+    "water": LulcClass("Water", (30, 136, 229)),
+    "forest": LulcClass("Forest", (46, 160, 67)),
+    "cropland": LulcClass("Cropland", (255, 214, 0)),
+    "built_up": LulcClass("Built-up", (255, 87, 34)),
+    "bare_soil": LulcClass("Bare soil", (161, 136, 127)),
+}
+LULC_CLASS_ORDER: tuple[str, ...] = tuple(LULC_CLASSES)
+LULC_DEFAULT_CLUSTERS = len(LULC_CLASS_ORDER)
+LULC_TILE_SIZE = 512
+LULC_MAX_TILES = 20_000
+LULC_SEED = 42
+LULC_BACKEND = "geonemo"  # "geonemo" or "local"
+LULC_EMBEDDING_MODEL = "nemotron"  # "nemotron" or "clay"
+LULC_MAX_FEATURES = 50_000
+
+# One-based band roles per embedding model. Missing roles are skipped.
+LULC_BAND_MAP: dict[str, dict[str, int]] = {
+    "nemotron": {"red": 1, "green": 2, "blue": 3, "nir": 4, "swir": 5},
+    "clay": {"red": 4, "green": 3, "blue": 2, "nir": 8, "swir": 11},
+}
+
+# --- GeoNeMo (defaults; the host sends the real values with each worker start) ---
+GEONEMO_BASE_URL = "http://127.0.0.1:8080"
+GEONEMO_PROJECT_ID = "vistaflow"
+GEONEMO_COLLECTION = "vistaflow"
+GEONEMO_PROFILE_ID = ""
+GEONEMO_SPACE_ID = ""
+GEONEMO_POLL_S = 5
+GEONEMO_TIMEOUT_S = 3600

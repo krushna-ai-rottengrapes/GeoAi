@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const state = { config: null, classes: [], projectId: null, project: null, runId: null, timer: null };
+const state = { config: null, classes: [], models: null, lulcClasses: [], projectId: null, project: null, runId: null, timer: null };
 const ACTIVE = ["queued", "running"];
 
 // Builds elements with text nodes only, so names and metadata are never parsed as HTML.
@@ -56,7 +56,12 @@ const formatGsd = (m) => (m < 1 ? `${(m * 100).toFixed(1)} cm/px` : `${m.toFixed
 const formatArea = (m2) =>
   m2 >= 1e6 ? `${(m2 / 1e6).toFixed(3)} km²` : `${Math.round(m2).toLocaleString()} m²`;
 const classOf = (key) => state.classes.find((c) => c.key === key);
+const lulcClassOf = (key) => state.lulcClasses.find((c) => c.key === key);
+const engineOf = (key) => state.models?.engines.find((e) => e.key === key);
+const engineLabel = (key) => engineOf(key)?.label || key || "SAM 3";
 const imageName = (id) => state.project.images.find((i) => i.id === id)?.filename || id;
+const isLulc = (run) => (run.result && Array.isArray(run.result.classes)) ||
+  (run.engine && run.engine !== "sam3");
 
 // --- Projects ---
 async function loadProjects() {
@@ -156,10 +161,10 @@ function renderImages() {
         el("div", { className: "muted", textContent: summary })),
       el("div", { className: "actions" },
         el("button", { type: "button", textContent: "Metadata", onclick: guard(() => showMetadata(image)) }),
-        el("button", { type: "button", textContent: "Segment", onclick: () => {
+        el("button", { type: "button", textContent: "Analyze", onclick: () => {
           $("run-image").value = image.id;
           $("run-form").scrollIntoView({ behavior: "smooth", block: "center" });
-          $("run-class").focus();
+          $("run-engine").focus();
         } }),
         el("button", { type: "button", className: "danger", textContent: "Delete",
           onclick: guard(() => deleteImage(image)) })));
@@ -319,9 +324,14 @@ function renderRuns() {
   $("no-runs").hidden = runs.length > 0;
   $("run-table").hidden = runs.length === 0;
   $("run-table").tBodies[0].replaceChildren(...runs.map((run) => {
-    const cls = classOf(run.target_class);
+    const lulc = isLulc(run);
+    const cls = lulc ? null : classOf(run.target_class);
     const swatch = el("span", { className: "swatch" });
     if (cls) swatch.style.background = `rgb(${cls.color.join(",")})`;
+    const task = lulc ? engineLabel(run.engine) : (cls ? cls.label : run.target_class);
+    const info = lulc
+      ? (run.result ? `${run.result.embedding_model} · ${run.result.n_clusters} clusters` : "LULC")
+      : Number(run.confidence).toFixed(2);
 
     const status = el("td", {}, el("div", { className: `status ${run.status}`, textContent: statusText(run) }));
     if (run.status === "running" && run.tiles_total) {
@@ -335,9 +345,15 @@ function renderRuns() {
         el("button", { type: "button", textContent: "View", onclick: () => showRun(run) }),
         el("a", { className: "button", href: run.files.mask, textContent: "GeoTIFF", download: "" }),
         el("a", { className: "button", href: run.files.overlay, textContent: "PNG", download: "" }));
+      if (run.files.vectors) {
+        actions.append(el("a", { className: "button", href: run.files.vectors, textContent: "GeoJSON", download: "" }));
+      }
+      if (run.files.result) {
+        actions.append(el("a", { className: "button", href: run.files.result, textContent: "JSON", download: "" }));
+      }
     } else if (run.status === "failed") {
       actions.append(el("button", { type: "button", textContent: "Retry",
-        onclick: guard(() => startRun(run.image_id, run.target_class, run.confidence)) }));
+        onclick: guard(() => retryRun(run)) }));
     }
     if (!ACTIVE.includes(run.status)) {
       actions.append(el("button", { type: "button", className: "danger", textContent: "Delete",
@@ -345,8 +361,8 @@ function renderRuns() {
     }
     return el("tr", { className: run.id === state.runId ? "selected" : "" },
       el("td", { className: "name", textContent: imageName(run.image_id) }),
-      el("td", {}, swatch, cls ? cls.label : run.target_class),
-      el("td", { textContent: run.confidence.toFixed(2) }),
+      el("td", {}, cls ? swatch : null, task),
+      el("td", { textContent: info }),
       status,
       el("td", {}, actions));
   }));
@@ -354,41 +370,118 @@ function renderRuns() {
 
 function showRun(run) {
   state.runId = run.id;
-  const result = run.result;
-  const cls = classOf(run.target_class);
-  $("viewer-title").textContent = `${cls ? cls.label : run.target_class} · ${imageName(run.image_id)}`;
-  const stats = [
-    ["Detected area", formatArea(result.positive_area_m2)],
-    ["Detected pixels", result.positive_pixels.toLocaleString()],
-    ["Confidence", result.confidence.toFixed(2)],
-    ["Model resolution", formatGsd(result.model_gsd[0])],
-    ["Tiles", result.tiles],
-    ["Processing time", `${result.seconds} s`],
-    ["Prompts", result.prompts.join(", ")],
-  ];
+  const result = run.result || {};
+  const lulc = isLulc(run);
+  const cls = lulc ? null : classOf(run.target_class);
+  $("viewer-title").textContent = lulc
+    ? `${engineLabel(run.engine)} · ${result.embedding_model || ""} · ${imageName(run.image_id)}`
+    : `${cls ? cls.label : run.target_class} · ${imageName(run.image_id)}`;
+
+  let stats;
+  if (lulc) {
+    const backend = `${result.backend || "local"}${result.backend_note ? " (GeoNeMo fallback)" : ""}`;
+    stats = [
+      ["Backend", backend],
+      ["Classes", (result.classes || []).map((c) => c.label).join(", ")],
+      ["Clusters", result.n_clusters ?? "—"],
+      ["Tiles", result.tiles ?? "—"],
+      ["Tile size", result.tile_size ? `${result.tile_size} px` : "—"],
+      ["Source resolution", result.source_gsd ? formatGsd(result.source_gsd[0]) : "—"],
+      ["Processing time", `${result.seconds ?? "?"} s`],
+    ];
+  } else {
+    stats = [
+      ["Detected area", formatArea(result.positive_area_m2)],
+      ["Detected pixels", result.positive_pixels.toLocaleString()],
+      ["Confidence", result.confidence.toFixed(2)],
+      ["Model resolution", formatGsd(result.model_gsd[0])],
+      ["Tiles", result.tiles],
+      ["Processing time", `${result.seconds} s`],
+      ["Prompts", result.prompts.join(", ")],
+    ];
+  }
   $("viewer-stats").replaceChildren(...stats.map(([k, v]) =>
     el("div", {}, el("dt", { textContent: k }), el("dd", { textContent: String(v) }))));
+
+  const legend = $("viewer-legend");
+  const legendClasses = lulc ? (result.classes || []) : [];
+  legend.hidden = legendClasses.length === 0;
+  legend.replaceChildren(...legendClasses.map((entry) => {
+    const area = result.class_area_m2?.[entry.key];
+    const swatch = el("span", { className: "swatch" });
+    swatch.style.background = `rgb(${entry.color.join(",")})`;
+    return el("li", {}, swatch, el("span", { textContent: entry.label }),
+      el("span", { className: "muted", textContent: area === undefined ? "" : formatArea(area) }));
+  }));
+
   $("overlay").src = run.files.overlay;
   $("download-mask").href = run.files.mask;
   $("download-overlay").href = run.files.overlay;
+  $("download-vectors").hidden = !run.files.vectors;
+  $("download-result").hidden = !run.files.result;
+  $("download-vectors").href = run.files.vectors || "#";
+  $("download-result").href = run.files.result || "#";
   $("delete-result").onclick = guard(() => deleteRun(run));
   $("viewer").hidden = false;
   renderRuns();
   $("viewer").scrollIntoView({ behavior: "smooth" });
 }
 
-async function startRun(imageId, targetClass, confidence) {
-  await api(`/projects/${encodeURIComponent(state.projectId)}/runs`, {
-    json: { image_id: imageId, target_class: targetClass, confidence },
-  });
+async function submitRun(payload) {
+  await api(`/projects/${encodeURIComponent(state.projectId)}/runs`, { json: payload });
   await refresh();
+}
+
+function runPayload(imageId) {
+  const engine = $("run-engine").value;
+  const entry = engineOf(engine);
+  const payload = { image_id: imageId, engine };
+  if (entry && entry.model_packs.length) {
+    payload.model_pack = $("run-model").value;
+    payload.params = { n_clusters: Number($("run-clusters").value) };
+  } else {
+    payload.target_class = $("run-class").value;
+    payload.confidence = Number($("run-confidence").value);
+  }
+  return payload;
+}
+
+async function startRun(imageId) {
+  await submitRun(runPayload(imageId));
+}
+
+async function retryRun(run) {
+  const payload = { image_id: run.image_id, engine: run.engine || "sam3" };
+  if (isLulc(run)) {
+    payload.model_pack = run.model_pack;
+    payload.params = run.params || {};
+  } else {
+    payload.target_class = run.target_class;
+    payload.confidence = run.confidence;
+  }
+  await submitRun(payload);
 }
 
 // --- Wiring ---
 function resetConfidence() {
   const cls = classOf($("run-class").value);
+  if (!cls) return;
   $("run-confidence").value = cls.default_confidence;
   $("confidence-value").textContent = Number($("run-confidence").value).toFixed(2);
+}
+
+function syncEngineFields() {
+  const entry = engineOf($("run-engine").value);
+  const lulc = !!(entry && entry.model_packs.length);
+  $("lulc-fields").hidden = !lulc;
+  $("sam3-fields").hidden = lulc;
+  if (!lulc) return;
+  const previous = $("run-model").value;
+  $("run-model").replaceChildren(...entry.model_packs.map((pack) =>
+    el("option", { value: pack.key, textContent: pack.label })));
+  const allowed = entry.model_packs.map((pack) => pack.key);
+  $("run-model").value = allowed.includes(previous)
+    ? previous : (entry.default_model_pack || allowed[0]);
 }
 
 function bind() {
@@ -413,13 +506,14 @@ function bind() {
   window.addEventListener("drop", (event) => event.preventDefault());
 
   $("run-class").onchange = resetConfidence;
+  $("run-engine").onchange = syncEngineFields;
   $("run-confidence").oninput = (event) =>
     ($("confidence-value").textContent = Number(event.target.value).toFixed(2));
   $("run-form").onsubmit = guard(async (event) => {
     event.preventDefault();
     $("run-button").disabled = true; // prevents a double submit
     try {
-      await startRun($("run-image").value, $("run-class").value, Number($("run-confidence").value));
+      await startRun($("run-image").value);
     } finally {
       $("run-button").disabled = !state.project?.images.length;
     }
@@ -434,7 +528,10 @@ function bind() {
 }
 
 guard(async () => {
-  [state.config, state.classes] = await Promise.all([api("/config"), api("/classes")]);
+  [state.config, state.classes, state.models] =
+    await Promise.all([api("/config"), api("/classes"), api("/models")]);
+  const lulcEngine = state.models.engines.find((engine) => engine.model_packs.length);
+  state.lulcClasses = lulcEngine ? lulcEngine.classes : [];
   $("project-name").maxLength = state.config.max_name_length;
   $("file-input").accept = state.config.allowed_extensions.join(",");
   Object.assign($("run-confidence"), {
@@ -442,7 +539,11 @@ guard(async () => {
   });
   $("run-class").replaceChildren(...state.classes.map((c) =>
     el("option", { value: c.key, textContent: c.label })));
+  $("run-engine").replaceChildren(...state.models.engines.map((engine) =>
+    el("option", { value: engine.key, textContent: engine.label })));
+  $("run-engine").value = state.models.default;
   resetConfidence();
   bind();
+  syncEngineFields();
   await openProject(location.hash.slice(1));
 })();
