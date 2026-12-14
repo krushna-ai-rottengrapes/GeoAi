@@ -10,3 +10,7 @@ __pycache__/
 *.docx
 krushan mapflow_ai_clone_master_specification_methodology_model_selection_spec.md
 model_selection_and_mapflow_analysis.md
+# Frontend / Next.js
+node_modules/
+.next/
+*.tsbuildinfo
