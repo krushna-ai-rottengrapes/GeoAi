@@ -64,6 +64,17 @@ def water_mask(image: Path, shape, gsd: float) -> np.ndarray | None:
     return keep[labels]
 
 
+def drop_water(prob: np.ndarray, water: np.ndarray | None) -> np.ndarray:
+    """Set the probability to 0 on water. The mask may be on a coarser grid of the same area."""
+    if water is None or not water.any():
+        return prob
+    rows = np.arange(prob.shape[0]) * water.shape[0] // prob.shape[0]
+    cols = np.arange(prob.shape[1]) * water.shape[1] // prob.shape[1]
+    prob = prob.copy()
+    prob[water[np.ix_(rows, cols)]] = 0
+    return prob
+
+
 def pick_base(ran: list[str], ranking: list[str]) -> str:
     """Best-ranked model that ran; without scores, the first of FUSE_BASE_ORDER that ran."""
     for name in [*ranking, *config.FUSE_BASE_ORDER, *ran]:

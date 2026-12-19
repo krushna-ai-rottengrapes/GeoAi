@@ -16,7 +16,7 @@ DEVICE = "cuda"
 TILE_SIZE = 1008  # SAM 3 resizes every input to a 1008 x 1008 square.
 TILE_OVERLAP = 128  # Model pixels. Only the centre of each tile is kept.
 MAX_UPSCALE = 2.0  # Coarse imagery is enlarged at most this much.
-MAX_TILES = 20_000
+MAX_TILES = 50_000  # Stops runaway jobs. RAMP (256 px tiles at 0.3 m) needs 23,680 for a 79 km2 image.
 
 # --- Input normalisation (non 8-bit imagery) ---
 STRETCH_PERCENTILES = (2.0, 98.0)

@@ -316,9 +316,12 @@ def report_progress(done: int, total: int, stage: str) -> None:
 
 # --- Per-model outputs ---
 def render_class(prob_file: Path, class_key: str, t: float, rgb: np.ndarray, folder: Path,
-                 split: bool = False) -> dict:
-    """Threshold, clean and vectorise one model's result; write its vectors and overlay."""
+                 split: bool = False, water: np.ndarray | None = None) -> dict:
+    """Threshold, clean and vectorise one model's result; write its vectors and overlay.
+    Roads on water (`water`, from fuse.water_mask) are removed."""
     prob, valid, geo = postprocess.read_probability(prob_file)
+    if class_key == "roads":
+        prob = fuse.drop_water(prob, water)
     mask = postprocess.clean(class_key, (prob >= round(t * 100)) & valid, geo["gsd"], split)
     features = postprocess.vectorize(class_key, mask, geo)
     folder.mkdir(parents=True, exist_ok=True)
@@ -491,6 +494,18 @@ def main() -> None:
 
     scores, runs, failures, probs, notes = [], [], [], {}, {}
     quick, quick_surface, rgbs, labeller = {}, {}, {}, Surface()
+    waters = {}
+
+    def water_of(name, path, class_key):
+        """The image's water mask for roads, made once per image; None without a NIR band."""
+        if class_key != "roads":
+            return None
+        if name not in waters:
+            grid_shape, _, _, gsd = fuse._grid(path)
+            waters[name] = fuse.water_mask(path, grid_shape, gsd)
+            print("  Roads on water: " + ("no NIR band, not removed" if waters[name] is None
+                  else f"removed, {waters[name].mean() * 100:.1f}% of the image is water"), flush=True)
+        return waters[name]
 
     def preview(name, path):
         if name not in rgbs:
@@ -510,7 +525,8 @@ def main() -> None:
                 report_progress(done, total, f"writing {class_key} vectors for {model}")
                 result = render_class(probs[(name, model, class_key)], class_key,
                                       config.MODELS[model].threshold, rgb, folder,
-                                      config.MODELS[model].split_buildings)
+                                      config.MODELS[model].split_buildings,
+                                      water_of(name, path, class_key))
                 quick[(name, model, class_key)] = result
                 payload["classes"][class_key] = {"threshold": result["t"], **result["stats"]}
             if args.surface and (name, model, "roads") in quick:
@@ -558,6 +574,8 @@ def main() -> None:
                         f"{config.EVAL_MAX_PIXELS:,}. Detections and pictures are still produced; "
                         f"clip the image to a smaller area to rank models.")
                     continue
+                if class_key == "roads":
+                    prob = fuse.drop_water(prob, water_of(name, path, class_key))
                 ref_geoms = evaluate.load_reference(ref_file, geo["crs"])
                 needed = config.MIN_REFERENCE_FEATURES[class_key]
                 if len(ref_geoms) < needed:
@@ -588,7 +606,7 @@ def main() -> None:
                     report_progress(total - 1, total, f"writing {class_key} vectors for {model} on {name}")
                     result = quick[(name, model, class_key)] = render_class(
                         probs[(name, model, class_key)], class_key, t, rgb, out / name / model,
-                        config.MODELS[model].split_buildings)
+                        config.MODELS[model].split_buildings, water_of(name, path, class_key))
                 caption = f"{model} @ {t:.2f}"
                 row = next((r for r in scores if (r["image"], r["model"], r["class"], r["threshold"])
                             == (name, model, class_key, t)), None)

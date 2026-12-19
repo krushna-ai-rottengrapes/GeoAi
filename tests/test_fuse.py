@@ -88,6 +88,22 @@ def test_alpha_band_is_not_taken_for_near_infrared(tmp_path):
     assert fuse.water_mask(path, (30, 30), 0.5) is None
 
 
+def test_one_models_own_roads_are_removed_on_water(tmp_path):
+    from worker import compare
+
+    image = make_image(tmp_path / "image.tif")
+    prob = make_prob(tmp_path / "prob.tif", A, D)
+    grid_shape, _, _, gsd = fuse._grid(image)
+    water = fuse.water_mask(image, grid_shape, gsd)
+    rgb = np.zeros((100, 100, 3), np.uint8)
+    km = {}
+    for label, mask in (("raw", None), ("masked", water)):
+        stats = compare.render_class(prob, "roads", 0.5, rgb, tmp_path / label, water=mask)["stats"]
+        km[label] = stats["road_length_km"]
+    assert km["raw"] == pytest.approx(2 * SIZE * RES / 1000, rel=0.1)  # A and D
+    assert km["masked"] == pytest.approx(SIZE * RES / 1000, rel=0.1)  # A only
+
+
 def test_scored_ranking_picks_the_base(tmp_path, inputs):
     image = make_image(tmp_path / "image.tif")
     assert fuse.pick_base(list(inputs), ["o2", "o1"]) == "o2"
